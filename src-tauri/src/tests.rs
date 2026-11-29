@@ -189,7 +189,7 @@ fn test_mp3_and_mp4_end_to_end_when_ffmpeg_present() {
         .success());
 
     // Remove cover.png from media scan dir by moving it to parent temp file
-    let external_cover = std::env::temp_dir().join("metaeditor_test_cover.png");
+    let external_cover = std::env::temp_dir().join("metamorph_test_cover.png");
     fs::rename(&cover_path, &external_cover).unwrap();
 
     // 1. Scan MP3 + MP4

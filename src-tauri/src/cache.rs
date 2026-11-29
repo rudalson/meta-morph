@@ -16,7 +16,7 @@ impl CacheManager {
     pub fn new() -> Result<Self, String> {
         let base_dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("com.metaeditor.desktop")
+            .join("com.metamorph.desktop")
             .join("cache");
 
         let thumbnails_dir = base_dir.join("thumbnails");

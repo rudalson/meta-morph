@@ -251,7 +251,7 @@ where
         .unwrap_or("tmp");
 
     let temp_file = Builder::new()
-        .prefix(".metaeditor_tmp_")
+        .prefix(".metamorph_tmp_")
         .suffix(&format!(".{}", ext))
         .tempfile_in(parent)
         .map_err(|e| format!("임시 파일 생성 실패: {}", e))?;

@@ -34,11 +34,11 @@ impl DirectoryWatcherState {
         let mut watcher = RecommendedWatcher::new(
             move |res: Result<notify::Event, notify::Error>| {
                 if let Ok(event) = res {
-                    // Ignore our own atomic temporary files (.metaeditor_tmp_*)
+                    // Ignore our own atomic temporary files (.metamorph_tmp_*)
                     let is_temp = event.paths.iter().any(|p| {
                         p.file_name()
                             .and_then(|n| n.to_str())
-                            .map(|n| n.starts_with(".metaeditor_tmp_"))
+                            .map(|n| n.starts_with(".metamorph_tmp_"))
                             .unwrap_or(false)
                     });
                     if is_temp {

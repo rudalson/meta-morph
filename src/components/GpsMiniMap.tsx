@@ -17,7 +17,7 @@ interface NominatimPlace {
 }
 
 const pinIcon = L.divIcon({
-  className: "metaeditor-gps-pin",
+  className: "metamorph-gps-pin",
   html: `<div style="width:28px;height:28px;display:flex;align-items:center;justify-content:center;transform:translate(-14px,-25px);filter:drop-shadow(0 4px 10px rgba(255,107,26,0.75));">
     <svg width="28" height="28" viewBox="0 0 24 24" fill="#FF6B1A" stroke="#ffffff" stroke-width="2">
       <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
