@@ -1,13 +1,17 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
   ArrowUpRight,
+  ChevronDown,
+  ClipboardPaste,
   Download,
   Eraser,
   ExternalLink,
+  FolderOpen,
   Image as ImageIcon,
   ImagePlus,
+  Link2,
   Loader2,
   MapPinOff,
   Maximize2,
@@ -19,6 +23,7 @@ import {
   Sparkles,
   Trash2,
   Video,
+  X,
 } from "lucide-react";
 import { api, toAssetUrl } from "../api";
 import type {
@@ -58,6 +63,20 @@ interface MetadataInspectorProps {
   }) => void;
 }
 
+const blobToDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("이미지 데이터를 읽을 수 없습니다."));
+      }
+    };
+    reader.onerror = () => reject(new Error("이미지 데이터를 읽는 중 오류가 발생했습니다."));
+    reader.readAsDataURL(blob);
+  });
+
 export const MetadataInspector: React.FC<MetadataInspectorProps> = ({
   selectedItems,
   undoState,
@@ -73,6 +92,11 @@ export const MetadataInspector: React.FC<MetadataInspectorProps> = ({
 }) => {
   const [patch, setPatch] = useState<MetadataPatch>(createEmptyPatch);
   const [activeNode, setActiveNode] = useState<number>(1);
+  const [coverMenuOpen, setCoverMenuOpen] = useState(false);
+  const [coverUrlInput, setCoverUrlInput] = useState("");
+  const [coverLoadingMode, setCoverLoadingMode] = useState<"clipboard" | "url" | null>(null);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectionSignature = useMemo(
     () => selectedItems.map((i) => `${i.path}:${i.modifiedMs}`).join("|"),
@@ -81,6 +105,9 @@ export const MetadataInspector: React.FC<MetadataInspectorProps> = ({
 
   useEffect(() => {
     setPatch(createEmptyPatch());
+    setCoverMenuOpen(false);
+    setCoverUrlInput("");
+    setCoverError(null);
   }, [selectionSignature]);
 
   const dirtyCount = useMemo(() => countDirtyChanges(patch), [patch]);
@@ -352,12 +379,146 @@ export const MetadataInspector: React.FC<MetadataInspectorProps> = ({
       ? undefined
       : sharedLng.value;
 
-  const handlePickCover = async () => {
+  const applyStagedCoverPath = useCallback(
+    (imgPath: string, message?: string) => {
+      setPatch((prev) => ({
+        ...prev,
+        coverArt: { mode: "setFromPath", value: imgPath },
+      }));
+      setActiveNode(1);
+      setCoverMenuOpen(false);
+      setCoverUrlInput("");
+      setCoverError(null);
+      if (message) {
+        onNotify(message, "success");
+      }
+    },
+    [onNotify]
+  );
+
+  const handlePickCoverFile = async () => {
+    setCoverError(null);
     const imgPath = await api.pickImageFile();
     if (imgPath) {
-      updateField("coverArt", { mode: "setFromPath", value: imgPath });
+      applyStagedCoverPath(imgPath);
     }
   };
+
+  const handlePasteCoverFromClipboard = useCallback(async () => {
+    if (coverLoadingMode !== null) return;
+    setCoverError(null);
+    setCoverLoadingMode("clipboard");
+    try {
+      const stagedPath = await api.stageCoverFromClipboard();
+      applyStagedCoverPath(stagedPath, "클립보드 이미지를 커버로 불러왔습니다.");
+    } catch (e) {
+      const msg = String(e);
+      setCoverError(msg);
+      onNotify(msg, "error");
+    } finally {
+      setCoverLoadingMode(null);
+    }
+  }, [coverLoadingMode, applyStagedCoverPath, onNotify]);
+
+  const handleStageImageBlob = useCallback(
+    async (blob: Blob) => {
+      if (coverLoadingMode !== null) return;
+      setCoverError(null);
+      setCoverLoadingMode("clipboard");
+      try {
+        const dataUrl = await blobToDataUrl(blob);
+        const stagedPath = await api.stageCoverFromBase64(dataUrl);
+        applyStagedCoverPath(
+          stagedPath,
+          "클립보드 이미지를 커버로 불러왔습니다."
+        );
+      } catch (e) {
+        const msg = String(e);
+        setCoverError(msg);
+        onNotify(msg, "error");
+      } finally {
+        setCoverLoadingMode(null);
+      }
+    },
+    [coverLoadingMode, applyStagedCoverPath, onNotify]
+  );
+
+  const handleFetchCoverFromUrl = async () => {
+    if (coverLoadingMode !== null) return;
+    const trimmed = coverUrlInput.trim();
+    if (!trimmed) {
+      setCoverError("이미지 URL을 입력해 주세요.");
+      urlInputRef.current?.focus();
+      return;
+    }
+    setCoverError(null);
+    setCoverLoadingMode("url");
+    try {
+      const stagedPath = await api.stageCoverFromUrl(trimmed);
+      applyStagedCoverPath(
+        stagedPath,
+        "URL에서 앨범 커버 이미지를 불러왔습니다."
+      );
+    } catch (e) {
+      const msg = String(e);
+      setCoverError(msg);
+      onNotify(msg, "error");
+    } finally {
+      setCoverLoadingMode(null);
+    }
+  };
+
+  // Global Ctrl+V clipboard image paste for audio cover art
+  useEffect(() => {
+    if (audioItems.length === 0) return;
+
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isUrlInput = target === urlInputRef.current;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+
+      const items = e.clipboardData?.items;
+      let imageFile: File | null = null;
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type.startsWith("image/")) {
+            imageFile = items[i].getAsFile();
+            if (imageFile) break;
+          }
+        }
+      }
+
+      if (isUrlInput) {
+        if (imageFile) {
+          e.preventDefault();
+          void handleStageImageBlob(imageFile);
+        }
+        return;
+      }
+
+      if (isEditable) return;
+
+      if (imageFile) {
+        e.preventDefault();
+        void handleStageImageBlob(imageFile);
+      } else if (coverMenuOpen) {
+        e.preventDefault();
+        void handlePasteCoverFromClipboard();
+      }
+    };
+
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [
+    audioItems.length,
+    coverMenuOpen,
+    handleStageImageBlob,
+    handlePasteCoverFromClipboard,
+  ]);
 
   const handleExtractCover = async () => {
     if (audioItems.length !== 1) return;
@@ -377,8 +538,11 @@ export const MetadataInspector: React.FC<MetadataInspectorProps> = ({
   const primaryItem = selectedItems[0] || null;
   const monitorPreviewUrl = useMemo(() => {
     if (!primaryItem) return "";
-    if (patch.coverArt.mode === "setFromPath") {
-      return toAssetUrl(patch.coverArt.value);
+    if (primaryItem.kind === "audio") {
+      if (patch.coverArt.mode === "clear") return "";
+      if (patch.coverArt.mode === "setFromPath") {
+        return toAssetUrl(patch.coverArt.value);
+      }
     }
     if (primaryItem.kind === "image") {
       return toAssetUrl(primaryItem.path);
@@ -682,59 +846,219 @@ export const MetadataInspector: React.FC<MetadataInspectorProps> = ({
                   </div>
 
                   {/* Cover Art Mini Studio Card */}
-                  <div className="p-2.5 rounded-2xl bg-[#191923] border border-white/[0.07] flex items-center gap-3">
-                    <div className="w-14 h-14 rounded-xl bg-zinc-950 border border-white/10 overflow-hidden flex items-center justify-center shrink-0">
-                      {patch.coverArt.mode === "clear" ? (
-                        <span className="text-[10px] text-rose-400 font-semibold">
-                          삭제됨
-                        </span>
-                      ) : patch.coverArt.mode === "setFromPath" ? (
-                        <img
-                          src={toAssetUrl(patch.coverArt.value)}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                      ) : audioItems[0]?.audio?.coverCachePath ? (
-                        <img
-                          src={toAssetUrl(audioItems[0].audio.coverCachePath)}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Music className="w-5 h-5 text-zinc-600" />
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
+                  <div
+                    className={`p-2.5 rounded-2xl bg-[#191923] border transition-colors ${
+                      coverMenuOpen || patch.coverArt.mode !== "keep"
+                        ? "border-[#FF6B1A]/45"
+                        : "border-white/[0.07]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        onClick={handlePickCover}
-                        className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-[#FF6B1A] text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer transition-colors"
+                        onClick={() => {
+                          setActiveNode(1);
+                          setCoverError(null);
+                          setCoverMenuOpen((v) => !v);
+                        }}
+                        title="커버 변경 옵션 열기"
+                        className="w-14 h-14 rounded-xl bg-zinc-950 border border-white/10 hover:border-[#FF6B1A]/60 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-colors"
                       >
-                        <ImagePlus className="w-3 h-3" />
-                        커버 변경
+                        {patch.coverArt.mode === "clear" ? (
+                          <span className="text-[10px] text-rose-400 font-semibold">
+                            삭제됨
+                          </span>
+                        ) : patch.coverArt.mode === "setFromPath" ? (
+                          <img
+                            src={toAssetUrl(patch.coverArt.value)}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : audioItems[0]?.audio?.coverCachePath ? (
+                          <img
+                            src={toAssetUrl(audioItems[0].audio.coverCachePath)}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Music className="w-5 h-5 text-zinc-600" />
+                        )}
                       </button>
-                      {audioItems.length === 1 &&
-                        audioItems[0].audio?.hasCoverArt && (
+                      <div className="flex flex-wrap gap-1.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveNode(1);
+                            setCoverError(null);
+                            setCoverMenuOpen((v) => !v);
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer transition-colors ${
+                            coverMenuOpen
+                              ? "bg-[#FF6B1A] shadow-studio-orange"
+                              : "bg-white/10 hover:bg-[#FF6B1A]"
+                          }`}
+                        >
+                          <ImagePlus className="w-3 h-3" />
+                          커버 변경
+                          <ChevronDown
+                            className={`w-3 h-3 transition-transform duration-200 ${
+                              coverMenuOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                        {audioItems.length === 1 &&
+                          audioItems[0].audio?.hasCoverArt && (
+                            <button
+                              type="button"
+                              onClick={handleExtractCover}
+                              className="px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/15 text-[11px] text-zinc-200 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3 text-[#FF6B1A]" />
+                              추출
+                            </button>
+                          )}
+                        {patch.coverArt.mode !== "keep" && (
                           <button
                             type="button"
-                            onClick={handleExtractCover}
+                            onClick={() => {
+                              updateField("coverArt", { mode: "keep" });
+                              setCoverError(null);
+                            }}
                             className="px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/15 text-[11px] text-zinc-200 flex items-center gap-1 cursor-pointer"
                           >
-                            <Download className="w-3 h-3 text-[#FF6B1A]" />
-                            추출
+                            <RotateCcw className="w-3 h-3" />
+                            복원
                           </button>
                         )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateField("coverArt", { mode: "clear" })
-                        }
-                        className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-rose-500/20 text-[11px] text-zinc-400 hover:text-rose-300 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        삭제
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateField("coverArt", { mode: "clear" });
+                            setCoverMenuOpen(false);
+                            setCoverError(null);
+                          }}
+                          className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-rose-500/20 text-[11px] text-zinc-400 hover:text-rose-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          삭제
+                        </button>
+                      </div>
                     </div>
+
+                    <AnimatePresence initial={false}>
+                      {coverMenuOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-2.5 pt-2.5 border-t border-white/[0.07] space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                                커버 이미지 불러오기
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCoverMenuOpen(false);
+                                  setCoverError(null);
+                                }}
+                                title="닫기"
+                                className="w-5 h-5 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+
+                            {/* Option 1 & Option 2: Local File & Clipboard Paste */}
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={coverLoadingMode !== null}
+                                onClick={handlePickCoverFile}
+                                className="px-2.5 py-2 rounded-xl bg-[#0D0D12] hover:bg-white/[0.08] border border-white/[0.08] hover:border-[#FF6B1A]/60 text-[11px] font-semibold text-zinc-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5 text-[#FF6B1A] shrink-0" />
+                                <span>로컬 파일</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={coverLoadingMode !== null}
+                                onClick={handlePasteCoverFromClipboard}
+                                className="px-2.5 py-2 rounded-xl bg-[#0D0D12] hover:bg-white/[0.08] border border-white/[0.08] hover:border-[#FF6B1A]/60 text-[11px] font-semibold text-zinc-100 flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                {coverLoadingMode === "clipboard" ? (
+                                  <Loader2 className="w-3.5 h-3.5 text-[#FF6B1A] animate-spin shrink-0" />
+                                ) : (
+                                  <ClipboardPaste className="w-3.5 h-3.5 text-[#FF6B1A] shrink-0" />
+                                )}
+                                <span>클립보드 붙여넣기</span>
+                              </button>
+                            </div>
+
+                            {/* Option 3: Fetch from Image URL */}
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-medium text-zinc-400 flex items-center gap-1">
+                                <Link2 className="w-3 h-3 text-[#FF6B1A]" />
+                                이미지 URL에서 가져오기
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  ref={urlInputRef}
+                                  type="url"
+                                  value={coverUrlInput}
+                                  disabled={coverLoadingMode !== null}
+                                  onFocus={() => setActiveNode(1)}
+                                  onChange={(e) => {
+                                    setCoverUrlInput(e.target.value);
+                                    if (coverError) setCoverError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      void handleFetchCoverFromUrl();
+                                    } else if (e.key === "Escape") {
+                                      setCoverMenuOpen(false);
+                                      setCoverError(null);
+                                    }
+                                  }}
+                                  placeholder="https://... 이미지 주소 입력"
+                                  className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-[#0D0D12] border border-white/[0.08] focus:border-[#FF6B1A] text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition-colors disabled:opacity-50"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={
+                                    coverLoadingMode !== null ||
+                                    !coverUrlInput.trim()
+                                  }
+                                  onClick={handleFetchCoverFromUrl}
+                                  className="h-8 px-3 rounded-xl bg-[#FF6B1A] hover:bg-[#FF7D36] disabled:bg-white/[0.07] disabled:text-zinc-500 text-[11px] font-bold text-white flex items-center justify-center gap-1 shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                                >
+                                  {coverLoadingMode === "url" ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    "가져오기"
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+
+                            {coverError && (
+                              <div className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200 leading-snug">
+                                {coverError}
+                              </div>
+                            )}
+
+                            <p className="text-[10px] text-zinc-500 leading-relaxed">
+                              이미지 복사 후 <kbd className="px-1 py-0.5 rounded bg-white/[0.08] text-zinc-300 font-mono text-[9px]">Ctrl+V</kbd> 로 바로 붙여넣거나, 이미지 주소(URL)를 입력해 가져올 수 있습니다.
+                            </p>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
 
                   {renderTextField(

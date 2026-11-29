@@ -101,6 +101,15 @@ export const api = {
   extractCoverArt: (audioPath: string, destPath: string) =>
     invoke<void>("extract_cover_art_cmd", { audioPath, destPath }),
 
+  stageCoverFromUrl: (url: string) =>
+    invoke<string>("stage_cover_from_url_cmd", { url }),
+
+  stageCoverFromClipboard: () =>
+    invoke<string>("stage_cover_from_clipboard_cmd"),
+
+  stageCoverFromBase64: (data: string) =>
+    invoke<string>("stage_cover_from_base64_cmd", { data }),
+
   revealInExplorer: (path: string) =>
     invoke<void>("reveal_in_explorer_cmd", { path }),
 

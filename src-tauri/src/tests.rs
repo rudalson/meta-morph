@@ -1,3 +1,4 @@
+use crate::audio_meta::{decode_data_image_url, stage_cover_bytes, stage_cover_from_url};
 use crate::batch::{
     apply_filename_to_meta, apply_meta_to_filename, apply_metadata_patch,
     batch_auto_track_numbers, batch_shift_dates,
@@ -7,9 +8,12 @@ use crate::models::{CoverArtPatch, FieldPatch, MetadataPatch};
 use crate::scanner::scan_directory;
 use crate::undo::UndoManager;
 use crate::utils::{hidden_command, is_ffmpeg_available, suggest_date_from_filename, try_repair_cp949_mojibake};
+use base64::Engine;
 use encoding_rs::EUC_KR;
-use image::{ImageBuffer, Rgb};
+use image::{ImageBuffer, ImageFormat, Rgb};
 use std::fs;
+use std::io::Cursor;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tempfile::tempdir;
 
@@ -246,4 +250,56 @@ fn test_mp3_and_mp4_end_to_end_when_ffmpeg_present() {
     assert!((vm.gps_lat.unwrap() - 35.158698).abs() < 0.001);
 
     let _ = fs::remove_file(external_cover);
+}
+
+#[test]
+fn test_stage_cover_bytes_and_data_url_import() {
+    let cache = Arc::new(CacheManager::new().expect("cache"));
+
+    // 1. Create PNG in memory and stage via raw bytes
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_fn(32, 32, |x, y| Rgb([(x * 7) as u8, (y * 7) as u8, 200]));
+    let mut png_bytes = Cursor::new(Vec::new());
+    img.write_to(&mut png_bytes, ImageFormat::Png).unwrap();
+    let png_vec = png_bytes.into_inner();
+
+    let staged_png = stage_cover_bytes(&cache, &png_vec).expect("stage png");
+    assert!(staged_png.ends_with(".png"));
+    assert!(std::path::Path::new(&staged_png).exists());
+
+    // 2. Stage BMP -> should auto-convert to JPEG for universal audio player support
+    let mut bmp_bytes = Cursor::new(Vec::new());
+    img.write_to(&mut bmp_bytes, ImageFormat::Bmp).unwrap();
+    let staged_bmp = stage_cover_bytes(&cache, &bmp_bytes.into_inner()).expect("stage bmp");
+    assert!(staged_bmp.ends_with(".jpg"));
+    assert!(std::path::Path::new(&staged_bmp).exists());
+
+    // 3. Reject non-image / empty payloads
+    assert!(stage_cover_bytes(&cache, &[]).is_err());
+    assert!(stage_cover_bytes(&cache, b"<html><body>Not an image</body></html>").is_err());
+
+    // 4. Decode and stage data:image/png;base64,... URL
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png_vec);
+    let data_url = format!("data:image/png;base64,{}", b64);
+    let decoded = decode_data_image_url(&data_url).expect("decode data url");
+    assert_eq!(decoded, png_vec);
+
+    let staged_from_data = tauri::async_runtime::block_on(stage_cover_from_url(
+        Arc::clone(&cache),
+        &data_url,
+    ))
+    .expect("stage data url");
+    assert_eq!(staged_from_data, staged_png);
+
+    // 5. Reject unsupported URL schemes & empty URLs
+    assert!(tauri::async_runtime::block_on(stage_cover_from_url(
+        Arc::clone(&cache),
+        "ftp://example.com/cover.jpg"
+    ))
+    .is_err());
+    assert!(tauri::async_runtime::block_on(stage_cover_from_url(
+        Arc::clone(&cache),
+        "   "
+    ))
+    .is_err());
 }

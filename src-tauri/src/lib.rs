@@ -12,7 +12,11 @@ pub mod watcher;
 #[cfg(test)]
 mod tests;
 
-use audio_meta::extract_cover_art_to_file;
+use audio_meta::{
+    decode_data_image_url, extract_cover_art_to_file, stage_cover_bytes,
+    stage_cover_from_clipboard, stage_cover_from_url,
+};
+use base64::Engine;
 use cache::CacheManager;
 use models::{
     BatchSaveResult, DirNode, MediaItem, MetadataPatch, PatternPreviewItem, ScanResult,
@@ -190,6 +194,42 @@ fn extract_cover_art_cmd(audio_path: String, dest_path: String) -> Result<(), St
 }
 
 #[tauri::command]
+async fn stage_cover_from_url_cmd(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<String, String> {
+    let cache = Arc::clone(&state.cache);
+    stage_cover_from_url(cache, &url).await
+}
+
+#[tauri::command]
+async fn stage_cover_from_clipboard_cmd(state: State<'_, AppState>) -> Result<String, String> {
+    let cache = Arc::clone(&state.cache);
+    stage_cover_from_clipboard(cache).await
+}
+
+#[tauri::command]
+async fn stage_cover_from_base64_cmd(
+    state: State<'_, AppState>,
+    data: String,
+) -> Result<String, String> {
+    let cache = Arc::clone(&state.cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = data.trim();
+        let bytes = if trimmed.to_ascii_lowercase().starts_with("data:") {
+            decode_data_image_url(trimmed)?
+        } else {
+            base64::engine::general_purpose::STANDARD
+                .decode(trimmed.as_bytes())
+                .map_err(|e| format!("이미지 데이터 디코딩 실패: {}", e))?
+        };
+        stage_cover_bytes(&cache, &bytes)
+    })
+    .await
+    .map_err(|e| format!("이미지 처리 태스크 오류: {}", e))?
+}
+
+#[tauri::command]
 fn reveal_in_explorer_cmd(path: String) -> Result<(), String> {
     let p = Path::new(&path);
     if !p.exists() {
@@ -259,6 +299,9 @@ pub fn run() {
             get_undo_state_cmd,
             undo_last_cmd,
             extract_cover_art_cmd,
+            stage_cover_from_url_cmd,
+            stage_cover_from_clipboard_cmd,
+            stage_cover_from_base64_cmd,
             reveal_in_explorer_cmd,
             clear_cache_cmd,
         ])
