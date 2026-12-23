@@ -8,6 +8,7 @@ pub mod undo;
 pub mod utils;
 pub mod video_meta;
 pub mod watcher;
+pub mod youtube_pipeline;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 use undo::UndoManager;
 use watcher::DirectoryWatcherState;
+use youtube_pipeline::YoutubeOneClickResult;
 
 pub struct AppState {
     pub cache: Arc<CacheManager>,
@@ -175,6 +177,21 @@ async fn apply_pattern_cmd(
 }
 
 #[tauri::command]
+async fn move_files_cmd(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    target_dir: String,
+) -> Result<BatchSaveResult, String> {
+    let cache = Arc::clone(&state.cache);
+    let undo = Arc::clone(&state.undo);
+    tauri::async_runtime::spawn_blocking(move || {
+        batch::move_files_to_directory(&paths, &target_dir, &cache, &undo)
+    })
+    .await
+    .map_err(|e| format!("파일 이동 태스크 오류: {}", e))?
+}
+
+#[tauri::command]
 fn get_undo_state_cmd(state: State<'_, AppState>) -> UndoStateInfo {
     state.undo.state_info()
 }
@@ -273,6 +290,87 @@ fn clear_cache_cmd(state: State<'_, AppState>) -> Result<(), String> {
     state.cache.clear_all()
 }
 
+#[tauri::command]
+fn read_clipboard_text_cmd() -> Option<String> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    cb.get_text().ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+#[tauri::command]
+async fn youtube_one_click_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    target_dir: String,
+) -> Result<YoutubeOneClickResult, String> {
+    let cache = Arc::clone(&state.cache);
+    youtube_pipeline::run_youtube_one_click_pipeline(app, url, target_dir, cache).await
+}
+
+#[tauri::command]
+async fn youtube_download_only_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    target_dir: String,
+) -> Result<MediaItem, String> {
+    let cache = Arc::clone(&state.cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        youtube_pipeline::download_youtube_mp3_only(Some(&app), &url, &target_dir, &cache)
+    })
+    .await
+    .map_err(|e| format!("다운로드 태스크 오류: {}", e))?
+}
+
+#[tauri::command]
+async fn normalize_audio_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    preserve_mtime: bool,
+) -> Result<BatchSaveResult, String> {
+    let cache = Arc::clone(&state.cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        youtube_pipeline::batch_normalize_audio_files(Some(&app), &paths, preserve_mtime, &cache)
+    })
+    .await
+    .map_err(|e| format!("노멀라이즈 태스크 오류: {}", e))?
+}
+
+#[tauri::command]
+async fn auto_populate_artist_title_cmd(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    preserve_mtime: bool,
+) -> Result<BatchSaveResult, String> {
+    let cache = Arc::clone(&state.cache);
+    let undo = Arc::clone(&state.undo);
+    tauri::async_runtime::spawn_blocking(move || {
+        youtube_pipeline::batch_auto_populate_artist_title(&paths, preserve_mtime, &cache, &undo)
+    })
+    .await
+    .map_err(|e| format!("가수·제목 자동 입력 태스크 오류: {}", e))?
+}
+
+#[tauri::command]
+async fn auto_fetch_google_cover_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    preserve_mtime: bool,
+) -> Result<BatchSaveResult, String> {
+    let cache = Arc::clone(&state.cache);
+    let undo = Arc::clone(&state.undo);
+    youtube_pipeline::batch_auto_fetch_google_covers(
+        Some(app),
+        paths,
+        preserve_mtime,
+        cache,
+        undo,
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cache = Arc::new(CacheManager::new().expect("로컬 캐시 DB 초기화 실패"));
@@ -296,6 +394,7 @@ pub fn run() {
             shift_dates_cmd,
             preview_pattern_cmd,
             apply_pattern_cmd,
+            move_files_cmd,
             get_undo_state_cmd,
             undo_last_cmd,
             extract_cover_art_cmd,
@@ -304,6 +403,12 @@ pub fn run() {
             stage_cover_from_base64_cmd,
             reveal_in_explorer_cmd,
             clear_cache_cmd,
+            read_clipboard_text_cmd,
+            youtube_one_click_cmd,
+            youtube_download_only_cmd,
+            normalize_audio_cmd,
+            auto_populate_artist_title_cmd,
+            auto_fetch_google_cover_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

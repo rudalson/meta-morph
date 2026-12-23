@@ -303,3 +303,172 @@ fn test_stage_cover_bytes_and_data_url_import() {
     ))
     .is_err());
 }
+
+#[test]
+fn test_youtube_title_parser_normalize_and_google_cover_steps() {
+    use crate::youtube_pipeline::{
+        batch_auto_fetch_google_covers, batch_auto_populate_artist_title,
+        batch_normalize_audio_files, parse_music_artist_and_title,
+    };
+
+    // 1. Exact user sample YouTube title
+    let (a1, t1) = parse_music_artist_and_title(
+        "김광석 - 사랑했지만 | 이 명곡을 스페인어로 들으면 어떨까요? | COVER by 라라 베니또",
+        None,
+        None,
+        Some("나야 라라 LaraLand"),
+    );
+    assert_eq!(a1, "김광석");
+    assert_eq!(t1, "사랑했지만");
+
+    // 2. MV prefix + underscore separator + Official Video noise suffix
+    let (a2, t2) = parse_music_artist_and_title(
+        "[MV] 에피톤 프로젝트 _ 믿을게 (Official Video)",
+        None,
+        None,
+        None,
+    );
+    assert_eq!(a2, "에피톤 프로젝트");
+    assert_eq!(t2, "믿을게");
+
+    // 3. Track-numbered filename stem
+    let (a3, t3) = parse_music_artist_and_title(
+        "03. 아이유 - 밤편지 (Official Audio)",
+        None,
+        None,
+        None,
+    );
+    assert_eq!(a3, "아이유");
+    assert_eq!(t3, "밤편지");
+
+    // 4. Quoted song title on the left
+    let (a4, t4) = parse_music_artist_and_title("'사랑했지만' - 김광석", None, None, None);
+    assert_eq!(a4, "김광석");
+    assert_eq!(t4, "사랑했지만");
+
+    if !is_ffmpeg_available() {
+        return;
+    }
+
+    // 5. Individual steps on a real generated MP3: Auto Artist/Title -> Google Cover -> Normalize (preserving tags & cover!)
+    let dir = tempdir().expect("tempdir");
+    let cache = Arc::new(CacheManager::new().expect("cache"));
+    let undo = Arc::new(UndoManager::new());
+
+    let mp3_path = dir.path().join("김광석 - 사랑했지만 (Official Audio).mp3");
+    assert!(hidden_command("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:a",
+            "libmp3lame",
+            "-q:a",
+            "4",
+        ])
+        .arg(&mp3_path)
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let mp3_str = mp3_path.to_string_lossy().into_owned();
+
+    // Step 3 standalone: Auto-populate Artist & Title
+    let tag_res =
+        batch_auto_populate_artist_title(std::slice::from_ref(&mp3_str), true, &cache, &undo)
+            .expect("auto artist/title");
+    assert_eq!(tag_res.success_count, 1);
+    assert_eq!(
+        tag_res.updated_items[0].audio.as_ref().unwrap().artist.as_deref(),
+        Some("김광석")
+    );
+    assert_eq!(
+        tag_res.updated_items[0].audio.as_ref().unwrap().title.as_deref(),
+        Some("사랑했지만")
+    );
+
+    // Step 4 standalone: Auto-fetch Google Album Cover
+    let cover_res = tauri::async_runtime::block_on(batch_auto_fetch_google_covers(
+        None,
+        vec![mp3_str.clone()],
+        true,
+        Arc::clone(&cache),
+        Arc::clone(&undo),
+    ))
+    .expect("google cover fetch");
+    assert_eq!(cover_res.success_count, 1, "cover errors: {:?}", cover_res.errors);
+    assert!(cover_res.updated_items[0].audio.as_ref().unwrap().has_cover_art);
+
+    // Step 2 standalone: Loudness Normalize (-14 LUFS) must preserve both tags AND embedded Google cover!
+    let norm_res =
+        batch_normalize_audio_files(None, std::slice::from_ref(&mp3_str), true, &cache)
+            .expect("normalize audio");
+    assert_eq!(norm_res.success_count, 1, "norm errors: {:?}", norm_res.errors);
+    let final_audio = norm_res.updated_items[0].audio.as_ref().unwrap();
+    assert_eq!(final_audio.artist.as_deref(), Some("김광석"));
+    assert_eq!(final_audio.title.as_deref(), Some("사랑했지만"));
+    assert!(final_audio.has_cover_art);
+}
+
+#[test]
+#[ignore]
+fn test_real_youtube_url_download_403_regression() {
+    use crate::youtube_pipeline::{download_youtube_mp3_only, resolve_yt_dlp_binary};
+
+    let picked = resolve_yt_dlp_binary().expect("yt-dlp resolved");
+    println!("Resolved newest yt-dlp binary: {}", picked.display());
+
+    let dir = tempdir().expect("tempdir");
+    let cache = CacheManager::new().expect("cache");
+    let item = download_youtube_mp3_only(
+        None,
+        "https://youtu.be/XyLJ5I6Y6-A?si=NVp8mouGoCSj2RP3",
+        &dir.path().to_string_lossy(),
+        &cache,
+    )
+    .expect("real youtube mp3 download must succeed without HTTP 403");
+
+    println!(
+        "Downloaded MP3: {} ({} bytes, {:?}s)",
+        item.file_name,
+        item.size_bytes,
+        item.audio.as_ref().and_then(|a| a.duration_secs)
+    );
+    assert!(item.size_bytes > 100_000);
+}
+
+#[test]
+fn test_move_files_to_directory_and_undo() {
+    use crate::batch::move_files_to_directory;
+
+    let src_dir = tempdir().expect("src tempdir");
+    let dst_dir = tempdir().expect("dst tempdir");
+    let cache = CacheManager::new().expect("cache");
+    let undo = UndoManager::new();
+
+    let img_path = src_dir.path().join("move_sample.jpg");
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_fn(24, 24, |x, y| Rgb([(x * 8) as u8, (y * 8) as u8, 120]));
+    img.save(&img_path).expect("save sample jpg");
+
+    let src_str = img_path.to_string_lossy().into_owned();
+    let dst_dir_str = dst_dir.path().to_string_lossy().into_owned();
+    let expected_dst = dst_dir.path().join("move_sample.jpg");
+
+    let move_res =
+        move_files_to_directory(std::slice::from_ref(&src_str), &dst_dir_str, &cache, &undo)
+            .expect("move files");
+    assert_eq!(move_res.success_count, 1, "errors: {:?}", move_res.errors);
+    assert!(move_res.can_undo);
+    assert!(!img_path.exists());
+    assert!(expected_dst.exists());
+    assert_eq!(move_res.updated_items[0].file_name, "move_sample.jpg");
+
+    let undo_res = undo.undo_last(&cache).expect("undo move");
+    assert_eq!(undo_res.success_count, 1, "undo errors: {:?}", undo_res.errors);
+    assert!(img_path.exists());
+    assert!(!expected_dst.exists());
+}

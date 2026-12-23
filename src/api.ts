@@ -8,8 +8,10 @@ import type {
   MediaItem,
   MetadataPatch,
   PatternPreviewItem,
+  PipelineProgressEvent,
   ScanResult,
   UndoStateInfo,
+  YoutubeOneClickResult,
 } from "./types";
 
 export function toAssetUrl(filePath?: string | null): string {
@@ -94,6 +96,9 @@ export const api = {
       preserveMtime,
     }),
 
+  moveFiles: (paths: string[], targetDir: string) =>
+    invoke<BatchSaveResult>("move_files_cmd", { paths, targetDir }),
+
   getUndoState: () => invoke<UndoStateInfo>("get_undo_state_cmd"),
 
   undoLast: () => invoke<BatchSaveResult>("undo_last_cmd"),
@@ -114,6 +119,34 @@ export const api = {
     invoke<void>("reveal_in_explorer_cmd", { path }),
 
   clearCache: () => invoke<void>("clear_cache_cmd"),
+
+  readClipboardText: () => invoke<string | null>("read_clipboard_text_cmd"),
+
+  youtubeOneClick: (url: string, targetDir: string) =>
+    invoke<YoutubeOneClickResult>("youtube_one_click_cmd", { url, targetDir }),
+
+  youtubeDownloadOnly: (url: string, targetDir: string) =>
+    invoke<MediaItem>("youtube_download_only_cmd", { url, targetDir }),
+
+  normalizeAudio: (paths: string[], preserveMtime: boolean) =>
+    invoke<BatchSaveResult>("normalize_audio_cmd", { paths, preserveMtime }),
+
+  autoPopulateArtistTitle: (paths: string[], preserveMtime: boolean) =>
+    invoke<BatchSaveResult>("auto_populate_artist_title_cmd", {
+      paths,
+      preserveMtime,
+    }),
+
+  autoFetchGoogleCover: (paths: string[], preserveMtime: boolean) =>
+    invoke<BatchSaveResult>("auto_fetch_google_cover_cmd", {
+      paths,
+      preserveMtime,
+    }),
+
+  onPipelineProgress: (callback: (ev: PipelineProgressEvent) => void) =>
+    listen<PipelineProgressEvent>("youtube-pipeline-progress", (ev) =>
+      callback(ev.payload)
+    ),
 
   pickDirectory: async (): Promise<string | null> => {
     const selected = await open({

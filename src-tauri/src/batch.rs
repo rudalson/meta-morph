@@ -642,3 +642,137 @@ pub fn apply_filename_to_meta(
         undo_label: info.label,
     })
 }
+
+pub fn move_file_cross_volume(src: &Path, dest: &Path) -> Result<(), String> {
+    if fs::rename(src, dest).is_ok() {
+        return Ok(());
+    }
+
+    let orig_meta = fs::metadata(src).map_err(|e| format!("원본 파일 정보 조회 실패: {}", e))?;
+    let orig_atime = orig_meta.accessed().ok();
+    let orig_mtime = orig_meta.modified().ok();
+
+    fs::copy(src, dest).map_err(|e| format!("파일 복사 실패: {}", e))?;
+
+    if let Ok(f) = fs::File::options().write(true).open(dest) {
+        let mut times = fs::FileTimes::new();
+        if let Some(at) = orig_atime {
+            times = times.set_accessed(at);
+        }
+        if let Some(mt) = orig_mtime {
+            times = times.set_modified(mt);
+        }
+        let _ = f.set_times(times);
+    }
+
+    if let Err(e) = fs::remove_file(src) {
+        let _ = fs::remove_file(dest);
+        return Err(format!("원본 파일 삭제 실패 (파일이 사용 중일 수 있습니다): {}", e));
+    }
+
+    Ok(())
+}
+
+pub fn move_files_to_directory(
+    paths: &[String],
+    target_dir: &str,
+    cache: &CacheManager,
+    undo: &UndoManager,
+) -> Result<BatchSaveResult, String> {
+    let target_path = Path::new(target_dir);
+    if !target_path.exists() || !target_path.is_dir() {
+        return Err(format!("대상 폴더가 존재하지 않습니다: {}", target_dir));
+    }
+
+    let target_norm = target_path
+        .canonicalize()
+        .unwrap_or_else(|_| target_path.to_path_buf())
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase();
+
+    let mut updated_items = Vec::new();
+    let mut errors = Vec::new();
+    let mut renames_for_undo: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+    for p_str in paths {
+        let old_path = PathBuf::from(p_str);
+        if !old_path.is_file() {
+            errors.push(BatchError {
+                path: p_str.clone(),
+                message: "파일이 존재하지 않거나 일반 파일이 아닙니다.".to_string(),
+            });
+            continue;
+        }
+
+        let Some(file_name) = old_path.file_name() else {
+            errors.push(BatchError {
+                path: p_str.clone(),
+                message: "파일명을 확인할 수 없습니다.".to_string(),
+            });
+            continue;
+        };
+
+        if let Some(parent) = old_path.parent() {
+            let parent_norm = parent
+                .canonicalize()
+                .unwrap_or_else(|_| parent.to_path_buf())
+                .to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_lowercase();
+            if parent_norm == target_norm {
+                errors.push(BatchError {
+                    path: p_str.clone(),
+                    message: "이미 해당 폴더에 있는 파일입니다.".to_string(),
+                });
+                continue;
+            }
+        }
+
+        let dest_path = target_path.join(file_name);
+        if dest_path.exists() {
+            errors.push(BatchError {
+                path: p_str.clone(),
+                message: "대상 폴더에 동일한 이름의 파일이 이미 존재합니다.".to_string(),
+            });
+            continue;
+        }
+
+        match move_file_cross_volume(&old_path, &dest_path) {
+            Ok(()) => {
+                cache.remove_path(p_str);
+                renames_for_undo.push((dest_path.clone(), old_path));
+                match inspect_single_media_file(&dest_path, cache) {
+                    Ok(item) => updated_items.push(item),
+                    Err(e) => errors.push(BatchError {
+                        path: p_str.clone(),
+                        message: format!("이동 후 메타 확인 실패: {}", e),
+                    }),
+                }
+            }
+            Err(e) => errors.push(BatchError {
+                path: p_str.clone(),
+                message: e,
+            }),
+        }
+    }
+
+    if !updated_items.is_empty() {
+        cache.upsert_many(&updated_items);
+    }
+    if !renames_for_undo.is_empty() {
+        undo.push(UndoEntry::FileRename {
+            label: format!("파일 이동 ({}개)", renames_for_undo.len()),
+            renames: renames_for_undo,
+        });
+    }
+
+    let info = undo.state_info();
+    Ok(BatchSaveResult {
+        success_count: updated_items.len(),
+        updated_items,
+        errors,
+        can_undo: info.can_undo,
+        undo_label: info.label,
+    })
+}

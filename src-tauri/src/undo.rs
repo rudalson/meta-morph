@@ -8,7 +8,6 @@ use crate::scanner::inspect_single_media_file;
 use crate::video_meta::write_video_metadata;
 use parking_lot::Mutex;
 use rayon::prelude::*;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -162,7 +161,7 @@ impl UndoManager {
             UndoEntry::FileRename { renames, .. } => {
                 for (cur_path, orig_path) in renames.into_iter().rev() {
                     if cur_path.exists() {
-                        match fs::rename(&cur_path, &orig_path) {
+                        match crate::batch::move_file_cross_volume(&cur_path, &orig_path) {
                             Ok(()) => {
                                 cache.remove_path(&cur_path.to_string_lossy());
                                 if let Ok(item) = inspect_single_media_file(&orig_path, cache) {
@@ -171,7 +170,7 @@ impl UndoManager {
                             }
                             Err(e) => errors.push(BatchError {
                                 path: cur_path.to_string_lossy().into_owned(),
-                                message: format!("파일명 복원 실패: {}", e),
+                                message: format!("파일 복원 실패: {}", e),
                             }),
                         }
                     }

@@ -126,6 +126,7 @@ export const TiltSpotlightCard: React.FC<{
   onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
   onDoubleClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
   onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
 }> = ({
   children,
   className = "",
@@ -133,6 +134,7 @@ export const TiltSpotlightCard: React.FC<{
   onClick,
   onDoubleClick,
   onContextMenu,
+  onPointerDown,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
 
@@ -162,6 +164,7 @@ export const TiltSpotlightCard: React.FC<{
       onClick={onClick}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
+      onPointerDown={onPointerDown}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       style={{

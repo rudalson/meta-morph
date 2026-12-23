@@ -34,6 +34,8 @@ interface SidebarTreeProps {
   onChangeKindFilter: (k: MediaKind | "all") => void;
   smartFilter: SmartFilter;
   onChangeSmartFilter: (f: SmartFilter) => void;
+  dropTargetPath?: string | null;
+  isDraggingFiles?: boolean;
   counts: {
     total: number;
     audio: number;
@@ -51,14 +53,46 @@ interface TreeBranchProps {
   depth: number;
   currentDir: string;
   onSelect: (path: string) => void;
+  dropTargetPath?: string | null;
+  isDraggingFiles?: boolean;
 }
 
-function TreeBranch({ node, depth, currentDir, onSelect }: TreeBranchProps) {
+function TreeBranch({
+  node,
+  depth,
+  currentDir,
+  onSelect,
+  dropTargetPath,
+  isDraggingFiles = false,
+}: TreeBranchProps) {
   const [expanded, setExpanded] = useState(false);
   const [children, setChildren] = useState<DirNode[] | null>(null);
   const [loading, setLoading] = useState(false);
 
   const isActive = currentDir.toLowerCase() === node.path.toLowerCase();
+  const isDropTarget =
+    isDraggingFiles &&
+    !!dropTargetPath &&
+    dropTargetPath.toLowerCase() === node.path.toLowerCase();
+
+  useEffect(() => {
+    if (!isDropTarget || !node.hasChildren || expanded) return;
+    const timer = window.setTimeout(async () => {
+      setExpanded(true);
+      if (children === null) {
+        setLoading(true);
+        try {
+          const subs = await api.getSubdirectories(node.path);
+          setChildren(subs);
+        } catch {
+          setChildren([]);
+        } finally {
+          setLoading(false);
+        }
+      }
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [isDropTarget, node.hasChildren, node.path, expanded, children]);
 
   const toggleExpand = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -99,10 +133,14 @@ function TreeBranch({ node, depth, currentDir, onSelect }: TreeBranchProps) {
   return (
     <div>
       <div
+        data-drop-dir={node.path}
+        data-drop-dir-name={node.name}
         onClick={handleClick}
         style={{ paddingLeft: `${depth * 11 + 8}px` }}
         className={`group flex items-center gap-1.5 py-1.5 pr-2 rounded-xl cursor-pointer text-xs transition-all ${
-          isActive
+          isDropTarget
+            ? "bg-[#FF6B1A]/30 ring-2 ring-[#FF6B1A] text-white font-bold shadow-studio-orange"
+            : isActive
             ? "bg-[#FF6B1A] text-white font-semibold shadow-sm"
             : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
         }`}
@@ -145,9 +183,15 @@ function TreeBranch({ node, depth, currentDir, onSelect }: TreeBranchProps) {
           <Folder className="w-3.5 h-3.5 text-zinc-500 group-hover:text-[#FF8A47] shrink-0" />
         )}
 
-        <span className="truncate" title={node.path}>
+        <span className="truncate flex-1" title={node.path}>
           {node.name}
         </span>
+
+        {isDropTarget && (
+          <span className="px-1.5 py-0.5 rounded-full bg-[#FF6B1A] text-white text-[9px] font-bold shrink-0">
+            이동
+          </span>
+        )}
       </div>
 
       <AnimatePresence initial={false}>
@@ -174,6 +218,8 @@ function TreeBranch({ node, depth, currentDir, onSelect }: TreeBranchProps) {
                 depth={depth + 1}
                 currentDir={currentDir}
                 onSelect={onSelect}
+                dropTargetPath={dropTargetPath}
+                isDraggingFiles={isDraggingFiles}
               />
             ))}
           </motion.div>
@@ -192,6 +238,8 @@ export const SidebarTree: React.FC<SidebarTreeProps> = ({
   onChangeKindFilter,
   smartFilter,
   onChangeSmartFilter,
+  dropTargetPath,
+  isDraggingFiles = false,
   counts,
 }) => {
   const [roots, setRoots] = useState<DirNode[]>([]);
@@ -345,6 +393,8 @@ export const SidebarTree: React.FC<SidebarTreeProps> = ({
                         depth={0}
                         currentDir={currentDir}
                         onSelect={onSelectDirectory}
+                        dropTargetPath={dropTargetPath}
+                        isDraggingFiles={isDraggingFiles}
                       />
                     ))}
                   </div>
@@ -364,6 +414,8 @@ export const SidebarTree: React.FC<SidebarTreeProps> = ({
                         depth={0}
                         currentDir={currentDir}
                         onSelect={onSelectDirectory}
+                        dropTargetPath={dropTargetPath}
+                        isDraggingFiles={isDraggingFiles}
                       />
                     ))}
                   </div>

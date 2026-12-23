@@ -19,7 +19,9 @@ import {
   Search,
   SlidersHorizontal,
   Square,
+  Tags,
   Video,
+  Volume2,
   Wand2,
 } from "lucide-react";
 import { api, toAssetUrl } from "../api";
@@ -55,6 +57,10 @@ interface MediaBrowserProps {
   onChangeViewMode: (m: "grid" | "table") => void;
   onOpenItem: (item: MediaItem) => void;
   onOpenBatchModal: () => void;
+  onRunNormalizeSelected?: () => void;
+  onRunAutoArtistTitleSelected?: () => void;
+  onRunAutoGoogleCoverSelected?: () => void;
+  onStartFileDrag?: (items: MediaItem[], clientX: number, clientY: number) => void;
   onRefresh: () => void;
   playingAudioPath?: string | null;
   audioPlaying?: boolean;
@@ -103,6 +109,10 @@ export const MediaBrowser: React.FC<MediaBrowserProps> = ({
   onChangeViewMode,
   onOpenItem,
   onOpenBatchModal,
+  onRunNormalizeSelected,
+  onRunAutoArtistTitleSelected,
+  onRunAutoGoogleCoverSelected,
+  onStartFileDrag,
   onRefresh,
   playingAudioPath,
   audioPlaying = false,
@@ -182,6 +192,18 @@ export const MediaBrowser: React.FC<MediaBrowserProps> = ({
     }
 
     onChangeSelection(new Set([item.path]), item.path);
+  };
+
+  const handlePointerDownItem = (e: React.PointerEvent, item: MediaItem) => {
+    if (e.button !== 0 || !onStartFileDrag) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, input, select, a")) return;
+    const dragItems = selectedPaths.has(item.path)
+      ? items.filter((i) => selectedPaths.has(i.path))
+      : [item];
+    if (dragItems.length > 0) {
+      onStartFileDrag(dragItems, e.clientX, e.clientY);
+    }
   };
 
   const handleSelectAllToggle = () => {
@@ -556,6 +578,7 @@ export const MediaBrowser: React.FC<MediaBrowserProps> = ({
                         <TiltSpotlightCard
                           key={item.path}
                           selected={selected}
+                          onPointerDown={(e) => handlePointerDownItem(e, item)}
                           onClick={(e) => handleItemClick(e, item, itemIdx)}
                           onDoubleClick={() => onOpenItem(item)}
                           onContextMenu={(e) => {
@@ -773,6 +796,7 @@ export const MediaBrowser: React.FC<MediaBrowserProps> = ({
               return (
                 <div
                   key={item.path}
+                  onPointerDown={(e) => handlePointerDownItem(e, item)}
                   onClick={(e) => handleItemClick(e, item, virtualRow.index)}
                   onDoubleClick={() => onOpenItem(item)}
                   onContextMenu={(e) => {
@@ -895,6 +919,44 @@ export const MediaBrowser: React.FC<MediaBrowserProps> = ({
               윈도우 탐색기에서 위치 열기
             </button>
             <div className="my-1 border-t border-white/10" />
+            {ctxMenu.item.kind === "audio" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRunNormalizeSelected?.();
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                  음량 Normalize (-14 LUFS)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRunAutoArtistTitleSelected?.();
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                >
+                  <Tags className="w-3.5 h-3.5 text-sky-400" />
+                  가수 · 제목 자동 입력
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRunAutoGoogleCoverSelected?.();
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                  구글 앨범 커버 자동 삽입
+                </button>
+                <div className="my-1 border-t border-white/10" />
+              </>
+            )}
             <button
               type="button"
               onClick={() => {

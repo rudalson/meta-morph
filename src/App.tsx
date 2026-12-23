@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertCircle, ArrowRight, Check, FolderInput } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  FolderInput,
+  FolderOutput,
+  Loader2,
+  X,
+} from "lucide-react";
 import { api, toAssetUrl } from "./api";
 import { BatchToolsModal } from "./components/BatchToolsModal";
 import { MediaBrowser, type SortKey } from "./components/MediaBrowser";
@@ -9,6 +17,10 @@ import { MetadataInspector } from "./components/MetadataInspector";
 import { SidebarTree, type SmartFilter } from "./components/SidebarTree";
 import { StudioHeroHeader } from "./components/StudioHeroHeader";
 import { TopStudioCapsule } from "./components/TopStudioCapsule";
+import {
+  YoutubePipelineModal,
+  type YoutubeModalMode,
+} from "./components/YoutubePipelineModal";
 import type {
   BatchSaveResult,
   MediaItem,
@@ -54,7 +66,26 @@ export default function App() {
   const [preserveMtime, setPreserveMtime] = useState(true);
   const [undoState, setUndoState] = useState<UndoStateInfo>({ canUndo: false });
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [ytModalOpen, setYtModalOpen] = useState(false);
+  const [ytModalMode, setYtModalMode] = useState<YoutubeModalMode>("oneClick");
+  const [pipelineStatusMsg, setPipelineStatusMsg] = useState<string | null>(null);
   const [dragHovering, setDragHovering] = useState(false);
+  const [internalDrag, setInternalDrag] = useState<{
+    items: MediaItem[];
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    active: boolean;
+    hoverDirPath: string | null;
+    hoverDirName: string | null;
+  } | null>(null);
+  const [pendingMove, setPendingMove] = useState<{
+    items: MediaItem[];
+    targetDir: string;
+    targetDirName: string;
+  } | null>(null);
+  const [movingFiles, setMovingFiles] = useState(false);
   const [dirtyBarInfo, setDirtyBarInfo] = useState<{
     dirtyCount: number;
     selectedCount: number;
@@ -341,6 +372,11 @@ export default function App() {
     [filteredItems, selectedPaths]
   );
 
+  const selectedAudioPaths = useMemo(
+    () => selectedItems.filter((i) => i.kind === "audio").map((i) => i.path),
+    [selectedItems]
+  );
+
   const viewerItem = useMemo(
     () => allItems.find((i) => i.path === viewerPath) || null,
     [allItems, viewerPath]
@@ -424,6 +460,269 @@ export default function App() {
       setSaving(false);
     }
   }, [mergeBatchResult, notify]);
+
+  // Individual pipeline operations from "..." menu or context menu
+  const handleRunNormalizeSelected = useCallback(async () => {
+    if (selectedAudioPaths.length === 0) {
+      notify("음량을 Normalize할 오디오 파일을 먼저 선택해 주세요.", "error");
+      return;
+    }
+    setPipelineStatusMsg(
+      `오디오 ${selectedAudioPaths.length}곡 음량 Normalize (-14 LUFS) 실행 중...`
+    );
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await api.onPipelineProgress((ev) =>
+        setPipelineStatusMsg(ev.message)
+      );
+      const res = await api.normalizeAudio(selectedAudioPaths, preserveMtime);
+      mergeBatchResult(res);
+      if (res.errors.length > 0) {
+        notify(
+          `${res.successCount}곡 Normalize 완료 · ${res.errors.length}곡 실패`,
+          "error"
+        );
+      } else {
+        notify(`${res.successCount}곡 음량 Normalize (-14 LUFS) 완료`);
+      }
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      unlisten?.();
+      setPipelineStatusMsg(null);
+    }
+  }, [selectedAudioPaths, preserveMtime, mergeBatchResult, notify]);
+
+  const handleRunAutoArtistTitleSelected = useCallback(async () => {
+    if (selectedAudioPaths.length === 0) {
+      notify("가수·제목을 채울 오디오 파일을 먼저 선택해 주세요.", "error");
+      return;
+    }
+    setPipelineStatusMsg("가수 · 제목 메타데이터 자동 분석 및 기록 중...");
+    try {
+      const res = await api.autoPopulateArtistTitle(
+        selectedAudioPaths,
+        preserveMtime
+      );
+      mergeBatchResult(res);
+      notify(`${res.successCount}곡에 가수·제목 메타데이터를 입력했습니다.`);
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      setPipelineStatusMsg(null);
+    }
+  }, [selectedAudioPaths, preserveMtime, mergeBatchResult, notify]);
+
+  const handleRunAutoGoogleCoverSelected = useCallback(async () => {
+    if (selectedAudioPaths.length === 0) {
+      notify("앨범 커버를 넣을 오디오 파일을 먼저 선택해 주세요.", "error");
+      return;
+    }
+    setPipelineStatusMsg("구글에서 앨범 커버 이미지 검색 및 다운로드 중...");
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await api.onPipelineProgress((ev) =>
+        setPipelineStatusMsg(ev.message)
+      );
+      const res = await api.autoFetchGoogleCover(
+        selectedAudioPaths,
+        preserveMtime
+      );
+      mergeBatchResult(res);
+      if (res.errors.length > 0 && res.successCount === 0) {
+        notify(res.errors[0].message, "error");
+      } else if (res.errors.length > 0) {
+        notify(
+          `${res.successCount}곡 앨범 커버 삽입 완료 (${res.errors.length}곡 검색 실패)`,
+          "error"
+        );
+      } else {
+        notify(`${res.successCount}곡에 구글 앨범 커버를 삽입했습니다.`);
+      }
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      unlisten?.();
+      setPipelineStatusMsg(null);
+    }
+  }, [selectedAudioPaths, preserveMtime, mergeBatchResult, notify]);
+
+  const upsertNewDownloadedItem = useCallback((newItem: MediaItem) => {
+    setAllItems((prev) => {
+      const filtered = prev.filter(
+        (p) => p.path.toLowerCase() !== newItem.path.toLowerCase()
+      );
+      return [newItem, ...filtered];
+    });
+    setSelectedPaths(new Set([newItem.path]));
+    setLastAnchorPath(newItem.path);
+  }, []);
+
+  // In-app pointer-based drag-and-drop to left directory tree (safe with Tauri dragDropEnabled)
+  const internalDragRef = useRef(internalDrag);
+  internalDragRef.current = internalDrag;
+  const isInternalDragging = internalDrag !== null;
+
+  useEffect(() => {
+    if (!isInternalDragging) return;
+
+    const getParentDirNorm = (filePath: string) => {
+      const idx = Math.max(filePath.lastIndexOf("\\"), filePath.lastIndexOf("/"));
+      return (idx >= 0 ? filePath.slice(0, idx) : "").replace(/[\\/]+$/, "").toLowerCase();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const cur = internalDragRef.current;
+      if (!cur) return;
+      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const nextActive = cur.active || dist > 6;
+
+      let hoverDirPath: string | null = null;
+      let hoverDirName: string | null = null;
+      if (nextActive) {
+        const els = document.elementsFromPoint(e.clientX, e.clientY);
+        for (const el of els) {
+          const hit = (el as HTMLElement).closest?.("[data-drop-dir]") as HTMLElement | null;
+          if (hit) {
+            hoverDirPath = hit.getAttribute("data-drop-dir");
+            hoverDirName = hit.getAttribute("data-drop-dir-name");
+            break;
+          }
+        }
+      }
+
+      setInternalDrag({
+        ...cur,
+        curX: e.clientX,
+        curY: e.clientY,
+        active: nextActive,
+        hoverDirPath,
+        hoverDirName,
+      });
+    };
+
+    const onPointerUp = () => {
+      const cur = internalDragRef.current;
+      setInternalDrag(null);
+      if (!cur || !cur.active || !cur.hoverDirPath) return;
+
+      const targetNorm = cur.hoverDirPath.replace(/[\\/]+$/, "").toLowerCase();
+      const allSameDir = cur.items.every(
+        (item) => getParentDirNorm(item.path) === targetNorm
+      );
+      if (allSameDir) {
+        notify("이미 해당 폴더에 있는 파일입니다.", "error");
+        return;
+      }
+
+      setPendingMove({
+        items: cur.items,
+        targetDir: cur.hoverDirPath,
+        targetDirName: cur.hoverDirName || cur.hoverDirPath,
+      });
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setInternalDrag(null);
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isInternalDragging, notify]);
+
+  const handleConfirmMove = useCallback(async () => {
+    if (!pendingMove || movingFiles) return;
+    setMovingFiles(true);
+
+    const paths = pendingMove.items.map((i) => i.path);
+    const pathLowerSet = new Set(paths.map((p) => p.toLowerCase()));
+
+    // Windows File Lock Guard: release audio element handle before moving playing track
+    if (playingAudioPath && pathLowerSet.has(playingAudioPath.toLowerCase())) {
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      }
+      setPlayingAudioPath(null);
+      setAudioPlaying(false);
+    }
+
+    if (viewerPath && pathLowerSet.has(viewerPath.toLowerCase())) {
+      setViewerPath(null);
+    }
+
+    try {
+      const res = await api.moveFiles(paths, pendingMove.targetDir);
+      setUndoState({
+        canUndo: res.canUndo,
+        label: res.undoLabel,
+      });
+
+      const failedLower = new Set(res.errors.map((err) => err.path.toLowerCase()));
+      const movedLower = new Set(
+        paths
+          .map((p) => p.toLowerCase())
+          .filter((p) => !failedLower.has(p))
+      );
+
+      if (movedLower.size > 0) {
+        setAllItems((prev) =>
+          prev.filter((item) => !movedLower.has(item.path.toLowerCase()))
+        );
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          for (const p of Array.from(next)) {
+            if (movedLower.has(p.toLowerCase())) {
+              next.delete(p);
+            }
+          }
+          return next;
+        });
+      }
+
+      if (res.errors.length > 0 && res.successCount === 0) {
+        notify(res.errors[0].message, "error");
+      } else if (res.errors.length > 0) {
+        notify(
+          `${res.successCount}개 이동 완료 · ${res.errors.length}개 실패: ${res.errors[0].message}`,
+          "error"
+        );
+      } else {
+        notify(
+          `${res.successCount}개 파일을 '${pendingMove.targetDirName}'(으)로 이동했습니다.`
+        );
+      }
+      setPendingMove(null);
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      setMovingFiles(false);
+    }
+  }, [pendingMove, movingFiles, playingAudioPath, viewerPath, notify]);
+
+  useEffect(() => {
+    if (!pendingMove) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !movingFiles) {
+        setPendingMove(null);
+      } else if (e.key === "Enter" && !movingFiles) {
+        e.preventDefault();
+        handleConfirmMove();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingMove, movingFiles, handleConfirmMove]);
 
   const handleOpenItem = (item: MediaItem) => {
     if (item.kind === "audio") {
@@ -537,6 +836,7 @@ export default function App() {
       <StudioHeroHeader
         audioPlaying={audioPlaying}
         loading={loading}
+        pipelineBusy={!!pipelineStatusMsg || ytModalOpen}
         recursive={recursive}
         onToggleRecursive={(next) => {
           setRecursive(next);
@@ -546,7 +846,19 @@ export default function App() {
         }}
         onPickDirectory={handlePickFolder}
         onOpenBatchModal={() => setBatchModalOpen(true)}
+        onOpenYoutubeOneClick={() => {
+          setYtModalMode("oneClick");
+          setYtModalOpen(true);
+        }}
+        onOpenYoutubeDownloadOnly={() => {
+          setYtModalMode("downloadOnly");
+          setYtModalOpen(true);
+        }}
+        onRunNormalizeSelected={handleRunNormalizeSelected}
+        onRunAutoArtistTitleSelected={handleRunAutoArtistTitleSelected}
+        onRunAutoGoogleCoverSelected={handleRunAutoGoogleCoverSelected}
         selectedCount={selectedPaths.size}
+        selectedAudioCount={selectedAudioPaths.length}
         elapsedMs={elapsedMs}
         counts={counts}
       />
@@ -563,6 +875,8 @@ export default function App() {
             onChangeKindFilter={setKindFilter}
             smartFilter={smartFilter}
             onChangeSmartFilter={setSmartFilter}
+            dropTargetPath={internalDrag?.active ? internalDrag.hoverDirPath : null}
+            isDraggingFiles={!!internalDrag?.active}
             counts={counts}
           />
         )}
@@ -607,6 +921,21 @@ export default function App() {
                 onChangeViewMode={setViewMode}
                 onOpenItem={handleOpenItem}
                 onOpenBatchModal={() => setBatchModalOpen(true)}
+                onRunNormalizeSelected={handleRunNormalizeSelected}
+                onRunAutoArtistTitleSelected={handleRunAutoArtistTitleSelected}
+                onRunAutoGoogleCoverSelected={handleRunAutoGoogleCoverSelected}
+                onStartFileDrag={(dragItems, clientX, clientY) => {
+                  setInternalDrag({
+                    items: dragItems,
+                    startX: clientX,
+                    startY: clientY,
+                    curX: clientX,
+                    curY: clientY,
+                    active: false,
+                    hoverDirPath: null,
+                    hoverDirName: null,
+                  });
+                }}
                 onRefresh={() => {
                   if (currentDir && !currentDir.startsWith("드롭된")) {
                     loadDirectory(currentDir, recursive, true);
@@ -647,18 +976,187 @@ export default function App() {
         onError={(msg) => notify(msg, "error")}
       />
 
-      {/* Bottom-Center Floating Dynamic Island Pill (Exact tribute to "🟠 Contract Sign -> In Progress" in Reference!) */}
+      {/* YouTube One-Click & Download-Only Modal */}
+      <YoutubePipelineModal
+        open={ytModalOpen}
+        mode={ytModalMode}
+        currentDir={currentDir}
+        onClose={() => setYtModalOpen(false)}
+        onOneClickSuccess={(res) => {
+          upsertNewDownloadedItem(res.item);
+          notify(
+            `완성! ${res.artist ? `${res.artist} - ` : ""}${res.title} (Normalize + 커버 완료)`
+          );
+        }}
+        onDownloadOnlySuccess={(item) => {
+          upsertNewDownloadedItem(item);
+          notify(`MP3 다운로드 완료: ${item.fileName}`);
+        }}
+      />
+
+      {/* In-App File Drag Ghost Pill */}
+      {internalDrag?.active && (
+        <div
+          style={{
+            left: internalDrag.curX + 14,
+            top: internalDrag.curY + 14,
+          }}
+          className="fixed pointer-events-none z-[70] px-3.5 py-2 rounded-full bg-[#FF6B1A] text-white shadow-studio-orange flex items-center gap-2 text-xs font-bold max-w-xs"
+        >
+          <FolderOutput className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            {internalDrag.items.length === 1
+              ? internalDrag.items[0].audio?.title ||
+                internalDrag.items[0].fileName
+              : `${
+                  internalDrag.items[0].audio?.title ||
+                  internalDrag.items[0].fileName
+                } 외 ${internalDrag.items.length - 1}개`}
+          </span>
+          {internalDrag.hoverDirName && (
+            <span className="px-2 py-0.5 rounded-full bg-zinc-950/75 text-[10px] font-semibold text-orange-100 shrink-0">
+              → {internalDrag.hoverDirName}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Move Files Confirmation Modal */}
       <AnimatePresence>
-        {(toast || dirtyBarInfo.dirtyCount > 0) && (
+        {pendingMove && (
           <motion.div
-            key={toast ? `toast-${toast.message}` : "dirty-island"}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => {
+              if (!movingFiles) setPendingMove(null);
+            }}
+            className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-md flex items-center justify-center p-6"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.93, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              transition={{ type: "spring", stiffness: 400, damping: 28 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#14141C] border border-white/15 rounded-[28px] shadow-2xl overflow-hidden"
+            >
+              <div className="px-6 pt-5 pb-4 border-b border-white/[0.07] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-[#FF6B1A]/20 border border-[#FF6B1A]/40 flex items-center justify-center text-[#FF8A47] shrink-0">
+                    <FolderOutput className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-white tracking-tight">
+                      파일을 이동하시겠습니까?
+                    </h2>
+                    <p className="text-[11px] text-zinc-400">
+                      이동 후 Ctrl+Z로 원래 폴더에 되돌릴 수 있습니다.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={movingFiles}
+                  onClick={() => setPendingMove(null)}
+                  className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/15 disabled:opacity-30 text-zinc-300 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4 text-xs">
+                <div className="rounded-2xl bg-[#0D0D13] border border-white/[0.07] p-3.5 space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                    이동할 파일 ({pendingMove.items.length}개)
+                  </div>
+                  <div className="space-y-1">
+                    {pendingMove.items.slice(0, 5).map((item) => (
+                      <div
+                        key={item.path}
+                        className="text-zinc-200 font-medium truncate"
+                        title={item.fileName}
+                      >
+                        • {item.fileName}
+                      </div>
+                    ))}
+                    {pendingMove.items.length > 5 && (
+                      <div className="text-zinc-400 text-[11px]">
+                        외 {pendingMove.items.length - 5}개 파일
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-[#FF6B1A]/10 border border-[#FF6B1A]/35 p-3.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#FF8A47]">
+                    대상 폴더
+                  </div>
+                  <div className="text-sm font-bold text-white truncate">
+                    {pendingMove.targetDirName}
+                  </div>
+                  <div
+                    className="text-[11px] font-mono text-zinc-400 truncate"
+                    title={pendingMove.targetDir}
+                  >
+                    {pendingMove.targetDir}
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 py-4 border-t border-white/[0.07] bg-[#0F0F15] flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={movingFiles}
+                  onClick={() => setPendingMove(null)}
+                  className="h-10 px-5 rounded-full bg-white/[0.07] hover:bg-white/15 disabled:opacity-35 text-xs font-semibold text-zinc-200 cursor-pointer"
+                >
+                  취소
+                </button>
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: movingFiles ? 1 : 1.03 }}
+                  whileTap={{ scale: movingFiles ? 1 : 0.97 }}
+                  disabled={movingFiles}
+                  onClick={handleConfirmMove}
+                  className="h-10 px-6 rounded-full bg-[#FF6B1A] hover:bg-[#FF7D36] disabled:opacity-45 text-xs font-bold text-white shadow-studio-orange flex items-center gap-2 cursor-pointer"
+                >
+                  {movingFiles && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>예, 이동하기</span>
+                </motion.button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Bottom-Center Floating Dynamic Island Pill */}
+      <AnimatePresence>
+        {(pipelineStatusMsg || toast || dirtyBarInfo.dirtyCount > 0) && (
+          <motion.div
+            key={
+              pipelineStatusMsg
+                ? "pipeline-island"
+                : toast
+                ? `toast-${toast.message}`
+                : "dirty-island"
+            }
             initial={{ opacity: 0, y: 28, scale: 0.9 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 24, scale: 0.92 }}
             transition={{ type: "spring", stiffness: 440, damping: 28 }}
             className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 h-11 pl-2 pr-4 rounded-full bg-[#0D0D12]/95 backdrop-blur-xl border border-white/15 shadow-[0_18px_40px_rgba(0,0,0,0.85)] flex items-center gap-3 text-xs"
           >
-            {toast ? (
+            {pipelineStatusMsg ? (
+              <>
+                <span className="w-7 h-7 rounded-full bg-[#FF6B1A] text-white flex items-center justify-center shadow-studio-orange shrink-0">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                </span>
+                <span className="font-semibold text-white whitespace-nowrap max-w-md truncate">
+                  {pipelineStatusMsg}
+                </span>
+              </>
+            ) : toast ? (
               <>
                 <span
                   className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${

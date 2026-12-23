@@ -152,3 +152,18 @@ export interface UndoStateInfo {
   label?: string;
   itemCount?: number;
 }
+
+export interface PipelineProgressEvent {
+  step: number;
+  totalSteps: number;
+  stage: "download" | "normalize" | "metadata" | "cover" | "done" | string;
+  message: string;
+}
+
+export interface YoutubeOneClickResult {
+  item: MediaItem;
+  artist: string;
+  title: string;
+  coverSource?: string;
+  normalized: boolean;
+}
