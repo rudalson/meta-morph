@@ -26,8 +26,14 @@
 npm install
 
 # 개발 모드 데스크톱 앱 실행 (Hot Reload)
-npm run tauri dev
+npm run dev
+
+# 프론트엔드(Vite)만 단독 실행
+npm run dev:web
 
 # 프로덕션 네이티브 설치파일 / 실행파일(.exe) 빌드
-npm run tauri build
+npm run build
+
+# 프론트엔드(Vite)만 단독 빌드
+npm run build:web
 ```
